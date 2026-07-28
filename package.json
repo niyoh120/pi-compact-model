@@ -5,6 +5,16 @@
   "keywords": ["pi-package"],
   "license": "MIT",
   "type": "module",
+  "scripts": {
+    "test": "node --test tests/compact-model.test.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0"
+  },
+  "engines": {
+    "node": ">=23.0.0"
+  },
   "pi": {
     "extensions": ["./extensions/compact-model.ts"]
   },

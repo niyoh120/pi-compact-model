@@ -67,3 +67,11 @@ A short notification is shown when a custom model is used, and a warning is show
 
 - Requires pi 0.78+ (relies on `compact` and `generateBranchSummary` being exported from `@earendil-works/pi-coding-agent`).
 - Reentrancy is guarded so the extension never re-enters its own handlers.
+- When the extension's `turn_end` auto-compaction races with pi's built-in threshold compaction, pi may report `Already compacted`. The extension treats that as success and still auto-continues the task; only real failures emit a warning.
+
+## Tests
+
+```bash
+node --test tests/compact-model.test.mjs
+tsc --noEmit -p tsconfig.json
+```

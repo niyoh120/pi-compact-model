@@ -51,7 +51,9 @@ const CONFIG_FILENAME = "compact-model.json";
 const SETTINGS_FILENAME = "settings.json";
 const MIN_AUTO_COMPACTION_INTERVAL_MS = 60_000;
 
-const AUTO_CONTINUE_PROMPT =
+/** Prompt sent after auto-compaction to resume the interrupted task. Exported
+ * so tests can assert against the real production string. */
+export const AUTO_CONTINUE_PROMPT =
 	"Continue the task that was interrupted by automatic compaction. First recover progress from the compaction summary and recent context, then perform only the necessary next step while avoiding completed work.";
 
 const AUTO_COMPACT_INSTRUCTIONS =
@@ -73,6 +75,10 @@ interface ResolvedConfig extends CompactModelConfig {
 let inCompaction = false;
 let autoCompacting = false;
 let lastAutoCompactionAt = 0;
+/** Guards sendUserMessage so the complete and already-compacted exit paths
+ * never both trigger a continuation if pi calls both callbacks. Reset to
+ * false at the start of each auto-compaction attempt. */
+let continuing = false;
 
 function projectConfigPath(cwd: string): string {
 	return path.join(cwd, ".pi", CONFIG_FILENAME);
@@ -255,6 +261,62 @@ function shouldAutoCompact(ctx: ExtensionContext, now = Date.now()): boolean {
 	return usage.tokens > usage.contextWindow - settings.reserveTokens;
 }
 
+// Error message thrown by pi when ctx.compact() discovers the session was
+// already compacted (e.g. Pi's built-in threshold compaction finished first).
+// Treat this outcome as success so we still auto-continue the task.
+const ALREADY_COMPACTED = "Already compacted";
+
+/** Normalize an error-like value into its message string, matching the
+ * defensive pattern used in catch blocks. */
+function errorMessageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** Shared post-compaction auto-continue. Sends AUTO_CONTINUE_PROMPT so the
+ * interrupted task resumes; follows up if the agent is still working.
+ * Guarded by `continuing` so the complete and already-compacted paths never
+ * both fire sendUserMessage if pi calls both callbacks. */
+function continueAfterCompaction(pi: ExtensionAPI, ctx: ExtensionContext): void {
+	if (continuing) return;
+	continuing = true;
+	ctx.ui.notify(
+		"compact-model: auto-compaction complete, continuing",
+		"info",
+	);
+	void Promise.resolve()
+		.then(() =>
+			pi.sendUserMessage(
+				AUTO_CONTINUE_PROMPT,
+				ctx.isIdle() ? undefined : { deliverAs: "followUp" },
+			),
+		)
+		.catch((err: unknown) => {
+			const msg = errorMessageOf(err);
+			ctx.ui.notify(
+				`compact-model: failed to continue after compaction (${msg})`,
+				"warning",
+			);
+		});
+}
+
+/** Release the reentrancy guard and apply the cooldown. Centralizes the
+ * cleanup so every exit path (complete, already-compacted, real error) stays
+ * consistent. */
+function finishAutoCompactionAt(): void {
+	autoCompacting = false;
+	lastAutoCompactionAt = Date.now();
+}
+
+/** Decide whether an error represents the already-compacted race and, if so,
+ * resume the task. Returns true when the error was already-compacted.
+ * Notification is owned by continueAfterCompaction so every resume path emits
+ * exactly one info message. */
+function handleCompactError(pi: ExtensionAPI, ctx: ExtensionContext, error: unknown): boolean {
+	if (errorMessageOf(error) !== ALREADY_COMPACTED) return false;
+	continueAfterCompaction(pi, ctx);
+	return true;
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.on("turn_end", (event, ctx) => {
 		// Only interrupt when another model turn would follow this tool batch.
@@ -265,6 +327,7 @@ export default function (pi: ExtensionAPI) {
 		if (!usage || usage.tokens === null) return;
 
 		autoCompacting = true;
+		continuing = false;
 		ctx.ui.notify(
 			`compact-model: auto-compacting at ${usage.tokens.toLocaleString()}/${usage.contextWindow.toLocaleString()} tokens`,
 			"info",
@@ -274,40 +337,29 @@ export default function (pi: ExtensionAPI) {
 			ctx.compact({
 				customInstructions: AUTO_COMPACT_INSTRUCTIONS,
 				onComplete: () => {
-					autoCompacting = false;
-					lastAutoCompactionAt = Date.now();
-					ctx.ui.notify(
-						"compact-model: auto-compaction complete, continuing",
-						"info",
-					);
-					void Promise.resolve()
-						.then(() =>
-							pi.sendUserMessage(
-								AUTO_CONTINUE_PROMPT,
-								ctx.isIdle() ? undefined : { deliverAs: "followUp" },
-							),
-						)
-						.catch((err: unknown) => {
-							const msg = err instanceof Error ? err.message : String(err);
-							ctx.ui.notify(
-								`compact-model: failed to continue after compaction (${msg})`,
-								"warning",
-							);
-						});
+					finishAutoCompactionAt();
+					continueAfterCompaction(pi, ctx);
 				},
 				onError: (error) => {
-					autoCompacting = false;
-					lastAutoCompactionAt = Date.now();
+					finishAutoCompactionAt();
+					// Pi's built-in threshold compaction may complete before our
+					// ctx.compact() request runs; pi then rejects it as already
+					// compacted. The session was still compacted successfully, so
+					// resume the task instead of warning and stalling.
+					if (handleCompactError(pi, ctx, error)) return;
 					ctx.ui.notify(
-						`compact-model: auto-compaction failed (${error.message})`,
+						`compact-model: auto-compaction failed (${errorMessageOf(error)})`,
 						"warning",
 					);
 				},
 			});
 		} catch (err) {
-			autoCompacting = false;
-			lastAutoCompactionAt = Date.now();
-			const msg = err instanceof Error ? err.message : String(err);
+			finishAutoCompactionAt();
+			// Defensive: if a future pi version throws "Already compacted"
+			// synchronously from ctx.compact() instead of routing through
+			// onError, route it to the same resume path.
+			if (handleCompactError(pi, ctx, err)) return;
+			const msg = errorMessageOf(err);
 			ctx.ui.notify(
 				`compact-model: failed to start auto-compaction (${msg})`,
 				"warning",
