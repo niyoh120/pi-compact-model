@@ -36,15 +36,6 @@ async function loadFresh() {
 	return import(`${EXTENSION_URL.href}?t=${loadCounter}-${Math.random()}`);
 }
 
-/** Register a provider whose streamSimple returns `respond()`; records each
- * request so the test can assert which model/options the extension passed.
- * `respond` returns an AssistantMessage-shaped value; returning an Error is
- * normalized to a stopReason:"error" message the way real providers do.
- * With `{ throwSync: true }`, a synchronous throw from `respond()` propagates
- * out of streamSimple() itself, which is how a provider surfaces an abort
- * before the stream is created.
- * The provider stays in pi-ai's process-wide registry until `unregister()`
- * is called, which driveHook() does in its finally. */
 /** The SDK terminal event for a finished AssistantMessage: `done` for a normal
  * stop (reason = the message's own stopReason), `error` (with the message as
  * `error`) for a failed or aborted response — so partial text on a failed
@@ -56,6 +47,15 @@ function terminalEvent(message) {
 	return { type: "done", reason: message.stopReason, message };
 }
 
+/** Register a provider whose streamSimple returns `respond()`; records each
+ * request so the test can assert which model/options the extension passed.
+ * `respond` returns an AssistantMessage-shaped value; returning an Error is
+ * normalized to a stopReason:"error" message the way real providers do.
+ * With `{ throwSync: true }`, a synchronous throw from `respond()` propagates
+ * out of streamSimple() itself, which is how a provider surfaces an abort
+ * before the stream is created.
+ * The provider stays in pi-ai's process-wide registry until `unregister()`
+ * is called, which driveHook() does in its finally. */
 function installStubProvider(respond, { throwSync = false } = {}) {
 	const calls = [];
 	const makeStream = (model, context, options) => {
