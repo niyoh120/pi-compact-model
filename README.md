@@ -65,13 +65,17 @@ A short notification is shown when a custom model is used, and a warning is show
 
 ## Notes
 
-- Requires pi 0.78+ (relies on `compact` and `generateBranchSummary` being exported from `@earendil-works/pi-coding-agent`).
+- Requires pi 1.6+ (relies on `pi.getSettings()`, `SettingsManager`, `compact` and `generateBranchSummary` from `@earendil-works/pi-coding-agent`). Older releases are not supported.
 - Reentrancy is guarded so the extension never re-enters its own handlers.
-- When the extension's `turn_end` auto-compaction races with pi's built-in threshold compaction, pi may report `Already compacted`. The extension treats that as success and still auto-continues the task; only real failures emit a warning.
+- The extension never triggers compaction itself. Pi decides when to compact (threshold, overflow recovery, `/compact`); the extension only supplies the model for that compaction.
+- Transient summarization failures (5xx, rate limits, overloaded) are retried with the same `retry` policy pi uses for the conversation model, taken from pi's merged settings. Each backoff is shown as a notification; once retries are exhausted the extension falls back to pi's default compaction.
 
 ## Tests
 
 ```bash
-node --test tests/compact-model.test.mjs
-tsc --noEmit -p tsconfig.json
+npm install
+npm test
+npm run typecheck
 ```
+
+`devDependencies` pins the SDK (`@earendil-works/pi-*` 1.6.1) used for type-checking and tests; `peerDependencies` stays `"*"` as pi's package convention requires.
